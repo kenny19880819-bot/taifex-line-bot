@@ -54,3 +54,53 @@ jobs:
           git add reports/sent_dates.txt
           git commit -m "記錄 ${{ steps.report.outputs.report_date }} 已傳送"
           git push
+
+  send-institutional-rank:
+    needs: send-report
+    if: ${{ always() && !cancelled() && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 安裝圖卡字型與套件
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y fonts-noto-cjk
+          pip install -r requirements.txt
+      - name: 分開處理上市與上櫃榜單
+        env:
+          LINE_CHANNEL_ACCESS_TOKEN: ${{ secrets.LINE_CHANNEL_ACCESS_TOKEN }}
+          LINE_GROUP_ID: ${{ secrets.LINE_GROUP_ID }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          failed=0
+          for market in twse tpex; do
+            status_file="$(mktemp)"
+            if ! GITHUB_OUTPUT="$status_file" python scripts/rank_institutional.py "$market"; then
+              failed=1
+              continue
+            fi
+            if ! grep -qx 'status=new' "$status_file"; then
+              continue
+            fi
+            git add -- reports/institutional/
+            if ! git diff --cached --quiet; then
+              git commit -m "新增 $market 法人買賣超排行"
+              git push
+            fi
+            if ! python scripts/rank_institutional.py "$market" --send; then
+              failed=1
+              continue
+            fi
+            git add -- "reports/institutional/sent_${market}.txt"
+            git commit -m "記錄 $market 法人買賣超排行已傳送"
+            git push
+          done
+          exit "$failed"
+
