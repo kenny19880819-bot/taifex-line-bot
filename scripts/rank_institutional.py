@@ -1,4 +1,4 @@
-"""Build or send two same-day official rankings per market; sending is explicit."""
+"""Build or explicitly send one same-day market/investor ranking."""
 import argparse
 import html
 import json
@@ -16,6 +16,8 @@ from PIL import Image, ImageDraw, ImageFont
 
 TW = "https://www.twse.com.tw/rwd/zh/"
 OT = "https://www.tpex.org.tw/www/zh-tw/"
+FUBON = "https://fubon-ebrokerdj.fbs.com.tw/z/zg/zgk.djhtm?A=DD&B=0&C=1"
+INVESTORS = {"foreign": (0, "外資"), "trust": (1, "投信")}
 FONT = "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"
 LABELS = {"twse": "上市", "tpex": "上櫃"}
 SOURCES = {
@@ -100,7 +102,7 @@ def output(key, value):
             f.write(f"{key}={value}\n")
 
 
-def render(out, title, day, columns, quote, source):
+def render(out, title, day, columns, quote, source, investor):
     im = Image.new("RGB", (1400, 2220), "#f4f7fc")
     d = ImageDraw.Draw(im)
     font = lambda s: ImageFont.truetype(FONT, s, index=3)
@@ -132,43 +134,95 @@ def render(out, title, day, columns, quote, source):
             d.text((x + 390, y), formatted, font=small, fill=color, anchor="ra")
             d.text((x + 521, y), close, font=small, fill="#202c41", anchor="ra")
             d.text((x + 636, y), change, font=small, fill=change_color, anchor="ra")
-    d.text((34, 2152), f"資料：{source}　外資不含外資自營商｜張數四捨五入，按未進位數排序", font=small, fill="#52637b")
+    d.text((34, 2152), f"資料：{source}　" + ("外資不含外資自營商｜" if investor == "foreign" else "") + "以張為單位", font=small, fill="#52637b")
     im.save(out, quality=91, optimize=True)
     im.thumbnail((800, 1300))
     im.save(out.with_name(out.stem + "-preview.jpg"), quality=76, optimize=True)
 
 
+
+def fubon_trust(page, day, quotes):
+    """Validate this broker table against independently dated TWSE close data."""
+    if not quotes or not re.search(r'上市投信買賣超一日排行', page):
+        return []
+    found = re.search(r'日期\s*[：:]\s*(\d{1,2})/(\d{1,2})', page)
+    if not found or tuple(map(int, found.groups())) != (day.month, day.day):
+        return []
+    rows, seen = [], set()
+    normalize = lambda cell: html.unescape(re.sub(r"<[^>]*>", "", cell)).strip()
+    for tr in re.findall(r'<tr\b[^>]*>(.*?)</tr\s*>', page, re.I | re.S):
+        cells = re.findall(r'<td\b[^>]*>(.*?)</td\s*>', tr, re.I | re.S)
+        if len(cells) != 10:
+            continue
+        for offset, expected_sign in ((0, 1), (5, -1)):
+            if not normalize(cells[offset]).isdigit():
+                continue
+            link = re.search(r"Link2Stk\(['\"]([0-9A-Z]{4,8})['\"]\)", cells[offset+1], re.I)
+            if not link:
+                continue
+            code = link[1]
+            label = normalize(cells[offset+1])
+            net = number(normalize(cells[offset+2]))
+            if not label.startswith(code) or code in seen or net * expected_sign <= 0:
+                raise ValueError("富邦上市投信榜欄位檢核未通過")
+            official_close = quotes.get(code, ("", ""))[0]
+            broker_close = normalize(cells[offset+3])
+            if not official_close or Decimal(official_close.replace(",", "")) != Decimal(broker_close.replace(",", "")):
+                raise ValueError("富邦上市投信榜收盤價未能與當日行情核對")
+            seen.add(code)
+            rows.append((code, label[len(code):], 0, net * 1000))
+    return rows
+
+
+def sent_on(out, market, investor, day):
+    for name in (f"sent_{market}_{investor}.txt", f"sent_{market}.txt"):
+        path = out / name
+        if path.exists() and str(day) in path.read_text(encoding="utf-8").splitlines():
+            return True
+    return False
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("market", choices=LABELS)
+    ap.add_argument("investor", choices=INVESTORS)
     ap.add_argument("--date", type=date.fromisoformat)
     ap.add_argument("--flows", type=Path)
     ap.add_argument("--prices", type=Path)
+    ap.add_argument("--fallback-html", type=Path)
     ap.add_argument("--out", type=Path, default=Path("reports/institutional"))
     ap.add_argument("--send", action="store_true")
     a = ap.parse_args()
     day = a.date or datetime.now(ZoneInfo("Asia/Taipei")).date()
-    stamp = a.out / f"sent_{a.market}.txt"
-    if stamp.exists() and str(day) in stamp.read_text().splitlines():
+    stamp = a.out / f"sent_{a.market}_{a.investor}.txt"
+    if sent_on(a.out, a.market, a.investor, day):
         output("status", "already_sent")
         return
-    names = [f"{day}-{a.market}-{investor}.jpg" for investor in ("foreign", "trust")]
+    filename = f"{day}-{a.market}-{a.investor}.jpg"
+    preview_name = filename.removesuffix(".jpg") + "-preview.jpg"
+    meta = (a.out / filename).with_suffix(".json")
+    index, investor = INVESTORS[a.investor]
+    title = f"{LABELS[a.market]}{investor}買賣超"
     if a.send:
-        if a.date or a.flows or a.prices or a.out != Path("reports/institutional"):
+        if a.date or a.flows or a.prices or a.fallback_html or a.out != Path("reports/institutional"):
             ap.error("送出只接受正式的當日設定")
         import requests
         from send_line import raw_url, wait_until_public
-        msgs = [{"type":"text", "text":f"{day} {LABELS[a.market]}外資、投信買賣超各 50 名\n來源：{SOURCES[a.market]}"}]
-        for filename in names:
-            if not (a.out / filename).is_file():
-                raise ValueError(f"找不到當日圖片：{filename}")
-            pic = raw_url("institutional/" + filename)
-            preview = raw_url("institutional/" + filename.removesuffix(".jpg") + "-preview.jpg")
-            wait_until_public(pic)
-            wait_until_public(preview)
-            msgs.append({"type":"image", "originalContentUrl":pic, "previewImageUrl":preview})
+        source = json.loads(meta.read_text(encoding="utf-8"))["source"]
+        allowed = [SOURCES[a.market]] + ([FUBON] if a.market == "twse" and a.investor == "trust" else [])
+        if source not in allowed:
+            raise ValueError("不明的榜單來源")
+        for path in (filename, preview_name):
+            if not (a.out / path).is_file():
+                raise ValueError(f"找不到當日圖片：{path}")
+        pic = raw_url("institutional/" + filename)
+        preview = raw_url("institutional/" + preview_name)
+        wait_until_public(pic)
+        wait_until_public(preview)
+        msgs = [{"type":"text", "text":f"{day} {title}｜各最多 50 名\n來源：{source}"},
+                {"type":"image", "originalContentUrl":pic, "previewImageUrl":preview}]
         group = os.environ["LINE_GROUP_ID"]
-        key = str(uuid5(NAMESPACE_URL, f"institutions/v1/{os.environ['GITHUB_REPOSITORY']}/{group}/{a.market}/{day}"))
+        key = str(uuid5(NAMESPACE_URL, f"institutions/v2/{os.environ['GITHUB_REPOSITORY']}/{group}/{a.market}/{a.investor}/{day}"))
         resp = requests.post("https://api.line.me/v2/bot/message/push", headers={
             "Authorization": "Bearer " + os.environ["LINE_CHANNEL_ACCESS_TOKEN"], "X-Line-Retry-Key": key,
         }, json={"to":group,"messages":msgs}, timeout=30)
@@ -183,12 +237,15 @@ def main():
     date_key = day.strftime("%Y%m%d")
     def payload(path, url, **params):
         return json.loads(path.read_text(encoding="utf-8")) if path else get(url, **params)
+    source_url = SOURCES[a.market]
+    source_name = "臺灣證券交易所" if a.market == "twse" else "證券櫃檯買賣中心"
+    fallback_allowed = a.market == "twse" and a.investor == "trust"
     if a.market == "twse":
         flow = payload(a.flows, TW + "fund/T86", date=date_key, selectType="ALLBUT0999")
     else:
         flow = payload(a.flows, OT + "insti/dailyTrade", type="Daily", sect="EW", date=roc, id="")
     rows = flows(flow, a.market, day)
-    if not rows:
+    if not rows and not fallback_allowed:
         output("status", "not_found")
         return
     if a.market == "twse":
@@ -199,10 +256,22 @@ def main():
     if not quote:
         output("status", "not_found")
         return
+    if not rows and fallback_allowed:
+        if a.fallback_html:
+            data = a.fallback_html.read_bytes()
+        else:
+            req = Request(FUBON, headers={"User-Agent": "Mozilla/5.0"})
+            with urlopen(req, timeout=25) as response:
+                data = response.read()
+        rows = fubon_trust(data.decode("cp950", errors="replace"), day, quote)
+        source_url, source_name = FUBON, "富邦證券／MoneyDJ；行情：臺灣證券交易所"
+    columns = rank(rows, index, a.market)
+    if not any(columns):
+        output("status", "not_found")
+        return
     a.out.mkdir(parents=True, exist_ok=True)
-    for i, (name, investor) in enumerate(zip(names, ("外資", "投信"))):
-        render(a.out / name, f"{LABELS[a.market]}{investor}買賣超", day,
-               rank(rows, i, a.market), quote, "臺灣證券交易所" if a.market == "twse" else "證券櫃檯買賣中心")
+    render(a.out / filename, title, day, columns, quote, source_name, a.investor)
+    meta.write_text(json.dumps({"source": source_url}), encoding="utf-8")
     output("status", "new")
 
 

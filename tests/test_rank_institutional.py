@@ -1,6 +1,8 @@
 import unittest
+import tempfile
+from pathlib import Path
 from datetime import date
-from scripts.rank_institutional import flows, prices, rank
+from scripts.rank_institutional import flows, prices, rank, fubon_trust, sent_on
 
 
 class RankTest(unittest.TestCase):
@@ -20,6 +22,27 @@ class RankTest(unittest.TestCase):
         d = {"stat":"OK", "date":"20261217", "tables":[{"fields":["證券代號","收盤價","漲跌(+/-)","漲跌價差"], "data":[["1234","72.4","<p style= color:green>-</p>","2.10"]]}]}
         self.assertEqual(prices(d,"twse",date(2026,12,17))["1234"], ("72.4", "-2.10"))
 
+    def test_fubon_fallback_checks_date_and_close(self):
+        html = """上市投信買賣超一日排行 日期：12/17
+<tr><td>1</td><td><a href="javascript:Link2Stk('2344')">2344華邦電</a></td><td>25,091</td><td>112.5</td><td>10</td>
+<td>1</td><td><a href="javascript:Link2Stk('2891')">2891中信金</a></td><td>-54,066</td><td>54.6</td><td>0</td></tr>"""
+        q = {"2344":("112.50","+10"),"2891":("54.60","0")}
+        d = date(2026,12,17)
+        self.assertEqual(fubon_trust(html,d,q),[("2344","華邦電",0,25091000),("2891","中信金",0,-54066000)])
+        self.assertEqual(fubon_trust(html,date(2026,12,18),q),[])
+        with self.assertRaises(ValueError):
+            fubon_trust(html,d,{"2344":("100","0"),"2891":("54.60","0")})
+
+    def test_legacy_sent_marker_and_separate_tracking(self):
+        with tempfile.TemporaryDirectory() as d:
+            folder = Path(d)
+            (folder / "sent_twse_trust.txt").write_text("2026-12-17\n")
+            self.assertTrue(sent_on(folder,"twse","trust",date(2026,12,17)))
+            self.assertFalse(sent_on(folder,"twse","foreign",date(2026,12,17)))
+            (folder / "sent_twse.txt").write_text("2026-12-17\n")
+            self.assertTrue(sent_on(folder,"twse","foreign",date(2026,12,17)))
+
 
 if __name__ == "__main__":
     unittest.main()
+

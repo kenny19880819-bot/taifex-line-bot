@@ -2,6 +2,8 @@ name: 台指期籌碼快訊
 
 on:
   workflow_dispatch:
+  schedule:
+    - cron: '15 9 * * 1-5' # 17:15 Asia/Taipei; listed foreign ranking only
       
 permissions:
   contents: write
@@ -12,6 +14,7 @@ concurrency:
 
 jobs:
   send-report:
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
       - name: 下載程式碼
@@ -80,9 +83,16 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           failed=0
-          for market in twse tpex; do
+          if [ "$GITHUB_EVENT_NAME" = schedule ]; then
+            rankings=(twse:foreign)
+          else
+            rankings=(twse:trust tpex:foreign tpex:trust)
+          fi
+          for ranking in "${rankings[@]}"; do
+            market="${ranking%:*}"
+            investor="${ranking#*:}"
             status_file="$(mktemp)"
-            if ! GITHUB_OUTPUT="$status_file" python scripts/rank_institutional.py "$market"; then
+            if ! GITHUB_OUTPUT="$status_file" python scripts/rank_institutional.py "$market" "$investor"; then
               failed=1
               continue
             fi
@@ -91,16 +101,17 @@ jobs:
             fi
             git add -- reports/institutional/
             if ! git diff --cached --quiet; then
-              git commit -m "新增 $market 法人買賣超排行"
+              git commit -m "新增 $market $investor 買賣超排行"
               git push
             fi
-            if ! python scripts/rank_institutional.py "$market" --send; then
+            if ! python scripts/rank_institutional.py "$market" "$investor" --send; then
               failed=1
               continue
             fi
-            git add -- "reports/institutional/sent_${market}.txt"
-            git commit -m "記錄 $market 法人買賣超排行已傳送"
+            git add -- "reports/institutional/sent_${market}_${investor}.txt"
+            git commit -m "記錄 $market $investor 買賣超排行已傳送"
             git push
           done
           exit "$failed"
+
 
