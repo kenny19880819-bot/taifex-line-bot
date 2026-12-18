@@ -3,7 +3,7 @@ name: 台指期籌碼快訊
 on:
   workflow_dispatch:
   schedule:
-    - cron: '15 9 * * 1-5' # 17:15 Asia/Taipei; listed foreign ranking only
+    - cron: '10 9 * * 1-5' # 17:10 Asia/Taipei; listed foreign ranking only
       
 permissions:
   contents: write
