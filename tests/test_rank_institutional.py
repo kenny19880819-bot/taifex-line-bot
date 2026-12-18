@@ -1,8 +1,11 @@
 import unittest
 import tempfile
+from io import BytesIO
+from unittest.mock import patch
+from urllib.error import HTTPError
 from pathlib import Path
 from datetime import date
-from scripts.rank_institutional import flows, prices, rank, fubon_trust, sent_on
+from scripts.rank_institutional import flows, prices, rank, fubon_trust, sent_on, get
 
 
 class RankTest(unittest.TestCase):
@@ -41,6 +44,21 @@ class RankTest(unittest.TestCase):
             self.assertFalse(sent_on(folder,"twse","foreign",date(2026,12,17)))
             (folder / "sent_twse.txt").write_text("2026-12-17\n")
             self.assertTrue(sent_on(folder,"twse","foreign",date(2026,12,17)))
+
+    def test_temporary_525_recovers(self):
+        url = "https://example.test/quotes"
+        error = HTTPError(url, 525, "SSL handshake failed", {}, None)
+        with patch("scripts.rank_institutional.urlopen", side_effect=[error, BytesIO(b'{"stat":"ok"}')]) as fetch, patch("scripts.rank_institutional.sleep") as pause:
+            self.assertEqual(get(url), {"stat":"ok"})
+            self.assertEqual(fetch.call_count, 2)
+            pause.assert_called_once_with(2)
+
+    def test_permanent_404_does_not_retry(self):
+        url = "https://example.test/quotes"
+        with patch("scripts.rank_institutional.urlopen", side_effect=HTTPError(url, 404, "not found", {}, None)) as fetch:
+            with self.assertRaises(HTTPError):
+                get(url)
+            fetch.assert_called_once()
 
 
 if __name__ == "__main__":
