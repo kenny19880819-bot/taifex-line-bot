@@ -4,9 +4,11 @@ import html
 import json
 import os
 import re
+from time import sleep
 from datetime import date, datetime
 from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 from uuid import NAMESPACE_URL, uuid5
@@ -33,8 +35,22 @@ def number(value):
 def get(url, **params):
     req = Request(url + "?" + urlencode({**params, "response": "json"}),
                   headers={"User-Agent": "Mozilla/5.0", "Accept": "application/json"})
-    with urlopen(req, timeout=25) as response:
-        return json.load(response)
+    delays = (2, 5, None)
+    for delay in delays:
+        try:
+            with urlopen(req, timeout=25) as response:
+                return json.load(response)
+        except HTTPError as exc:
+            if delay is None or not (exc.code == 429 or 500 <= exc.code < 600):
+                raise
+            reason = f"HTTP {exc.code}"
+            exc.close()
+        except (URLError, TimeoutError) as exc:
+            if delay is None:
+                raise
+            reason = type(exc).__name__
+        print(f"行情資料暫時無法讀取（{reason}），{delay} 秒後重試", flush=True)
+        sleep(delay)
 
 
 def fields(table):
