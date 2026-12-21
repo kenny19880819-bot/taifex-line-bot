@@ -2,6 +2,14 @@ name: 台指期籌碼快訊
 
 on:
   workflow_dispatch:
+    inputs:
+      mode:
+        description: 推播範圍
+        type: choice
+        options:
+          - regular
+          - listed_foreign
+        default: regular
   schedule:
     - cron: '10 9 * * 1-5' # 17:10 Asia/Taipei; listed foreign ranking only
       
@@ -14,7 +22,7 @@ concurrency:
 
 jobs:
   send-report:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && inputs.mode != 'listed_foreign'
     runs-on: ubuntu-latest
     steps:
       - name: 下載程式碼
@@ -76,6 +84,7 @@ jobs:
           pip install -r requirements.txt
       - name: 分開處理上市與上櫃榜單
         env:
+          DISPATCH_MODE: ${{ inputs.mode }}
           LINE_CHANNEL_ACCESS_TOKEN: ${{ secrets.LINE_CHANNEL_ACCESS_TOKEN }}
           LINE_GROUP_ID: ${{ secrets.LINE_GROUP_ID }}
         run: |
@@ -83,7 +92,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           failed=0
-          if [ "$GITHUB_EVENT_NAME" = schedule ]; then
+          if [[ "$GITHUB_EVENT_NAME" == schedule || "$DISPATCH_MODE" == listed_foreign ]]; then
             rankings=(twse:foreign)
           else
             rankings=(twse:trust tpex:foreign tpex:trust)
