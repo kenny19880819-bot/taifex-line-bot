@@ -10,8 +10,6 @@ on:
           - regular
           - listed_foreign
         default: regular
-  schedule:
-    - cron: '10 9 * * 1-5' # 17:10 Asia/Taipei; listed foreign ranking only
       
 permissions:
   contents: write
